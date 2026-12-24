@@ -52,6 +52,9 @@ class Fake_Substack {
 	public $calls = array();
 	public $fail_publish_after_processing = false;
 	public $auth_fail = false;
+	public $profile_status = 200;
+	public $profile_body = null;
+	public $transport_fail = false;
 
 	public function handle( $preempt, $args, $url ) {
 		$host = (string) wp_parse_url( $url, PHP_URL_HOST );
@@ -72,6 +75,18 @@ class Fake_Substack {
 
 		if ( $this->auth_fail ) {
 			return $this->response( array( 'error' => 'Unauthorized' ), 401 );
+		}
+
+		if ( $this->transport_fail ) {
+			return new WP_Error( 'http_request_failed', 'Simulated connection failure' );
+		}
+
+		if ( 'GET' === $method && '/api/v1/user/profile/self' === $path && 200 !== $this->profile_status ) {
+			return $this->response( null === $this->profile_body ? array( 'error' => 'Please sign in' ) : $this->profile_body, $this->profile_status );
+		}
+
+		if ( 'GET' === $method && '/api/v1/user/profile/self' === $path && null !== $this->profile_body ) {
+			return $this->response( $this->profile_body );
 		}
 
 		if ( 'GET' === $method && '/api/v1/user/profile/self' === $path ) {
@@ -458,7 +473,10 @@ try {
 	$admin_ui->render_meta_box( get_post( $button_post_id ) );
 	$button_html = (string) ob_get_clean();
 	check( false !== strpos( $button_html, 'Publish on Substack' ), 'publish_posts users see the Publish on Substack button' );
-	check( false !== strpos( $button_html, 'href="https://test.substack.com/publish/post/230306882"' ), 'button href uses the escaped dashboard URL' );
+	check( false !== strpos( $button_html, 'admin-post.php?action=dfish_substack_open_dashboard' ), 'button href goes through the WordPress cookie check' );
+	check( false !== strpos( $button_html, '_wpnonce=' ), 'button href carries a nonce' );
+	preg_match( '/<a class="button button-secondary"[^>]*>Publish on Substack<\/a>/', $button_html, $button_tag );
+	check( ! empty( $button_tag[0] ) && false === strpos( $button_tag[0], 'https://test.substack.com' ), 'button no longer links straight to the dashboard' );
 	check( false !== strpos( $button_html, 'target="_blank"' ), 'button opens in a new tab' );
 	check( false !== strpos( $button_html, 'rel="noopener noreferrer"' ), 'button sets noopener noreferrer' );
 	same(
@@ -476,6 +494,60 @@ try {
 	check( false === strpos( $escaped_match[0], ' onclick=' ), 'button tag does not gain an onclick attribute from a stored URL' );
 	check( false === strpos( $escaped_match[1], '"' ), 'button href does not contain a raw quote' );
 	check( false === strpos( $escaped_html, 'publish/post/1"' ), 'button href is escaped' );
+
+	update_post_meta( $button_post_id, '_dfish_substack_edit_url', 'https://test.substack.com/publish/post/230306882' );
+	$cookie_error = 'The Substack cookie is no longer useful. Paste a fresh substack.sid cookie in Settings > Substack Publisher.';
+
+	$fake->profile_status = 200;
+	$decision = $admin_ui->dashboard_decision( $button_post_id );
+	same( 'https://test.substack.com/publish/post/230306882', $decision['url'], 'valid cookie keeps the stored draft dashboard URL' );
+	same( '', $decision['error'], 'valid cookie produces no error' );
+
+	delete_post_meta( $button_post_id, '_dfish_substack_edit_url' );
+	same( 'https://test.substack.com/publish/post/230306882', $admin_ui->dashboard_decision( $button_post_id )['url'], 'valid cookie keeps the URL built from the draft ID' );
+	delete_post_meta( $button_post_id, '_dfish_substack_post_id' );
+	same( 'https://test.substack.com/publish/posts/drafts', $admin_ui->dashboard_decision( $button_post_id )['url'], 'valid cookie keeps the drafts list URL when no draft is stored' );
+	update_post_meta( $button_post_id, '_dfish_substack_post_id', 230306882 );
+	update_post_meta( $button_post_id, '_dfish_substack_edit_url', 'https://test.substack.com/publish/post/230306882' );
+
+	foreach ( array( 401, 403, 302 ) as $bad_status ) {
+		$fake->profile_status = $bad_status;
+		$decision = $admin_ui->dashboard_decision( $button_post_id );
+		same( '', $decision['url'], "cookie rejected with HTTP {$bad_status} does not open the dashboard" );
+		same( $cookie_error, $decision['error'], "cookie rejected with HTTP {$bad_status} reports the cookie is no longer useful" );
+	}
+
+	$fake->profile_status = 200;
+	$fake->profile_body   = array();
+	$decision = $admin_ui->dashboard_decision( $button_post_id );
+	same( $cookie_error, $decision['error'], 'signed-out profile response reports the cookie is no longer useful' );
+	$fake->profile_body = null;
+
+	$credentials->clear();
+	$credentials->save( 'https://test.substack.com', '' );
+	$decision = $admin_ui->dashboard_decision( $button_post_id );
+	same( $cookie_error, $decision['error'], 'missing cookie reports the cookie is no longer useful' );
+	$credentials->save( 'https://test.substack.com', 's%3Atest-cookie' );
+
+	$fake->profile_status = 503;
+	$decision = $admin_ui->dashboard_decision( $button_post_id );
+	same( '', $decision['url'], 'Substack server error does not open the dashboard' );
+	same( 'Could not check the Substack connection. Try again in a moment.', $decision['error'], 'Substack server error reports a connection problem, not a bad cookie' );
+	$fake->profile_status = 200;
+
+	$fake->transport_fail = true;
+	$decision = $admin_ui->dashboard_decision( $button_post_id );
+	same( 'Could not check the Substack connection. Try again in a moment.', $decision['error'], 'connection failure reports a connection problem' );
+	$fake->transport_fail = false;
+
+	$fake->profile_status = 401;
+	$decision = $admin_ui->dashboard_decision( $button_post_id );
+	same( $cookie_error, $decision['error'], 'expired cookie is detected even when publication and user IDs are cached' );
+	$fake->profile_status = 200;
+
+	update_post_meta( $button_post_id, '_dfish_substack_edit_url', 'https://evil.example.com/publish' );
+	same( '', $admin_ui->dashboard_decision( $button_post_id )['url'], 'stored edit URL on another host is not opened' );
+	update_post_meta( $button_post_id, '_dfish_substack_edit_url', 'https://test.substack.com/publish/post/230306882' );
 
 	wp_set_current_user( (int) $contributor_id );
 	ob_start();
@@ -576,17 +648,17 @@ try {
 				),
 			),
 			array(
-				'tag_name'   => 'v0.1.2',
+				'tag_name'   => 'v0.1.3',
 				'draft'      => false,
 				'prerelease' => false,
 				'created_at' => '2026-12-24T18:00:00Z',
-				'zipball_url'=> 'https://api.github.com/repos/fishdan-plugins/fishdan-substack/zipball/v0.1.2',
+				'zipball_url'=> 'https://api.github.com/repos/fishdan-plugins/fishdan-substack/zipball/v0.1.3',
 				'body'       => 'Substack publisher update',
 				'assets'     => array(
 					array(
 						'name'                 => 'fishdan-substack.zip',
 						'url'                  => 'https://api.github.com/repos/fishdan-plugins/fishdan-substack/releases/assets/2',
-						'browser_download_url' => 'https://github.com/fishdan-plugins/fishdan-substack/releases/download/v0.1.2/fishdan-substack.zip',
+						'browser_download_url' => 'https://github.com/fishdan-plugins/fishdan-substack/releases/download/v0.1.3/fishdan-substack.zip',
 						'download_count'       => 1,
 					),
 				),
@@ -630,9 +702,9 @@ try {
 	$available = $checker->getUpdate();
 	check( is_object( $available ), 'a newer GitHub release is offered as a WordPress update' );
 	if ( is_object( $available ) ) {
-		same( '0.1.2', $available->version, 'update version comes from the matching release tag' );
+		same( '0.1.3', $available->version, 'update version comes from the matching release tag' );
 		same(
-			'https://github.com/fishdan-plugins/fishdan-substack/releases/download/v0.1.2/fishdan-substack.zip',
+			'https://github.com/fishdan-plugins/fishdan-substack/releases/download/v0.1.3/fishdan-substack.zip',
 			$available->download_url,
 			'update downloads the stable fishdan-substack.zip asset'
 		);

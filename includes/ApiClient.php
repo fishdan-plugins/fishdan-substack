@@ -129,6 +129,66 @@ final class ApiClient {
 		return is_array( $decoded ) ? $decoded : array();
 	}
 
+	public const SESSION_VALID       = 'valid';
+	public const SESSION_INVALID     = 'invalid';
+	public const SESSION_UNREACHABLE = 'unreachable';
+
+	/**
+	 * Checks whether the saved session cookie still signs in to Substack.
+	 *
+	 * Always asks Substack, even when the publication and user IDs are cached,
+	 * because cached IDs say nothing about whether the cookie still works.
+	 * This is a read-only request. It does not change Substack or the saved credentials.
+	 *
+	 * @return string One of SESSION_VALID, SESSION_INVALID, or SESSION_UNREACHABLE.
+	 */
+	public function check_session(): string {
+		try {
+			$token = $this->credentials->session_token();
+		} catch ( \Throwable $exception ) {
+			return self::SESSION_INVALID;
+		}
+
+		if ( '' === $token || '' === $this->credentials->publication_url() ) {
+			return self::SESSION_INVALID;
+		}
+
+		$response = wp_remote_get(
+			'https://substack.com/api/v1/user/profile/self',
+			array(
+				'timeout'     => 15,
+				'redirection' => 0,
+				'sslverify'   => true,
+				'headers'     => array(
+					'Cookie'     => $this->session_cookie_header( $token ),
+					'User-Agent' => self::USER_AGENT,
+					'Accept'     => 'application/json',
+				),
+			)
+		);
+
+		if ( is_wp_error( $response ) ) {
+			return self::SESSION_UNREACHABLE;
+		}
+
+		$status = (int) wp_remote_retrieve_response_code( $response );
+
+		if ( 401 === $status || 403 === $status || ( $status >= 300 && $status < 400 ) ) {
+			return self::SESSION_INVALID;
+		}
+
+		if ( $status < 200 || $status >= 300 ) {
+			return self::SESSION_UNREACHABLE;
+		}
+
+		$decoded = json_decode( (string) wp_remote_retrieve_body( $response ), true );
+		if ( ! is_array( $decoded ) || (int) ( $decoded['id'] ?? 0 ) <= 0 ) {
+			return self::SESSION_INVALID;
+		}
+
+		return self::SESSION_VALID;
+	}
+
 	/**
 	 * @return array{publication_id:int,user_id:int}
 	 */
