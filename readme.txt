@@ -4,7 +4,7 @@ Tags: substack, newsletter, publishing
 Requires at least: 6.2
 Tested up to: 7.2
 Requires PHP: 8.0
-Stable tag: 0.1.2
+Stable tag: 0.1.3
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -103,6 +103,9 @@ The plugin queues WP-Cron. Cron runs when someone loads the WordPress site, and 
 Any user who can publish an enabled post type can trigger it. By default only Posts are enabled. The Substack byline is the connected Substack account.
 
 == Changelog ==
+
+= 0.1.3 =
+* Adds an Original post link setting on Settings > Substack Publisher. When it is on, each new Substack draft ends with "This blog was originally published at" and a link to the WordPress post. It is off by default.
 
 = 0.1.2 =
 * Checks the saved Substack session cookie when an admin clicks Publish on Substack. If the cookie is no longer valid, the post edit screen shows "The Substack cookie is no longer useful" instead of opening the Substack dashboard.
