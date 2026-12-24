@@ -152,6 +152,10 @@ final class Publisher {
 					);
 				}
 
+				if ( Options::get()['append_original_link'] ) {
+					$this->append_original_link( $doc, $post );
+				}
+
 				$payload = $this->draft_payload( $post, $doc, $identity['user_id'], $image );
 				$draft   = $this->api->create_draft( $payload );
 				$draft_id = (int) ( $draft['id'] ?? 0 );
@@ -492,6 +496,46 @@ final class Publisher {
 		}
 
 		throw new ApiException( 'The featured image could not be read or uploaded.' );
+	}
+
+	/**
+	 * Adds "This blog was originally published at <permalink>" as the last
+	 * paragraph, with the permalink as a link.
+	 *
+	 * @param array<string,mixed> $doc Converted Substack document.
+	 */
+	private function append_original_link( array &$doc, \WP_Post $post ): void {
+		$permalink = get_permalink( $post );
+		if ( ! is_string( $permalink ) || '' === $permalink ) {
+			return;
+		}
+
+		if ( ! isset( $doc['content'] ) || ! is_array( $doc['content'] ) ) {
+			$doc['content'] = array();
+		}
+
+		$doc['content'][] = array(
+			'type'    => 'paragraph',
+			'content' => array(
+				array(
+					'type' => 'text',
+					'text' => 'This blog was originally published at ',
+				),
+				array(
+					'type'  => 'text',
+					'text'  => $permalink,
+					'marks' => array(
+						array(
+							'type'  => 'link',
+							'attrs' => array(
+								'href'   => $permalink,
+								'target' => '_blank',
+							),
+						),
+					),
+				),
+			),
+		);
 	}
 
 	private function title_for( \WP_Post $post ): string {
