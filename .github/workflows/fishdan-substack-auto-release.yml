@@ -1,0 +1,98 @@
+# Publish a GitHub release automatically when main gets a new plugin version.
+#
+# On every push to main, read the plugin header Version. If tag vVERSION does
+# not exist yet, build fishdan-substack.zip, create the tag at the pushed
+# commit, and publish a release with the zip attached.
+#
+# The zip is built and attached here, not by fishdan-substack-release.yml. A tag
+# or release created with GITHUB_TOKEN does not start another workflow run.
+# If the tag already exists, this workflow does nothing, so merges that do not
+# bump the version do not republish.
+
+name: fishdan-substack-auto-release
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fishdan-substack-auto-release
+  cancel-in-progress: false
+
+env:
+  RELEASE_REPOSITORY: fishdan-plugins/fishdan-substack
+
+jobs:
+  release:
+    if: github.repository == 'fishdan-plugins/fishdan-substack'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout pushed commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+
+      - name: Read plugin version
+        id: version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          VERSION=$(grep -E '^[[:space:]]*\*[[:space:]]*Version:' fishdan-substack.php | head -1 | sed -E 's/.*Version:[[:space:]]*//' | tr -d '[:space:]')
+          if ! printf '%s\n' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "error: plugin header Version '$VERSION' is not MAJOR.MINOR.PATCH" >&2
+            exit 1
+          fi
+          TAG="v$VERSION"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
+            echo "Tag $TAG already exists. Skipping release."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          elif gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists. Skipping release."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Tag $TAG does not exist. Publishing a release."
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build plugin zip
+        if: steps.version.outputs.skip != 'true'
+        env:
+          FISHDAN_RELEASE_TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -eu
+          chmod +x scripts/build-fishdan-substack-zip.sh
+          scripts/build-fishdan-substack-zip.sh "$GITHUB_WORKSPACE/fishdan-substack.zip"
+          unzip -l fishdan-substack.zip | head -40
+
+      - name: Upload workflow artifact
+        if: steps.version.outputs.skip != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: fishdan-substack-zip-${{ steps.version.outputs.tag }}
+          path: fishdan-substack.zip
+          if-no-files-found: error
+
+      - name: Create tag and GitHub release
+        if: steps.version.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -eu
+          if [ "${{ github.repository }}" != "$RELEASE_REPOSITORY" ]; then
+            echo "Refusing to create a release outside $RELEASE_REPOSITORY."
+            exit 1
+          fi
+          gh release create "$TAG" fishdan-substack.zip \
+            --target "${{ github.sha }}" \
+            --title "fishdan Substack Publisher $TAG" \
+            --generate-notes
