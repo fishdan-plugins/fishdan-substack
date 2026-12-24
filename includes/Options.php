@@ -29,10 +29,11 @@ final class Options {
 		'post_types'  => array( 'post' ),
 		'use_excerpt' => true,
 		'image_mode'  => self::IMAGE_COVER_BODY,
+		'append_original_link' => false,
 	);
 
 	/**
-	 * @return array{mode:string,post_types:string[],use_excerpt:bool,image_mode:string}
+	 * @return array{mode:string,post_types:string[],use_excerpt:bool,image_mode:string,append_original_link:bool}
 	 */
 	public static function get(): array {
 		$stored = get_option( self::OPTION, array() );
@@ -53,6 +54,7 @@ final class Options {
 			? array_values( array_unique( array_map( 'sanitize_key', $values['post_types'] ) ) )
 			: array( 'post' );
 		$values['use_excerpt'] = (bool) $values['use_excerpt'];
+		$values['append_original_link'] = ! empty( $values['append_original_link'] );
 
 		return $values;
 	}
@@ -101,6 +103,7 @@ final class Options {
 			)
 				? $image_mode
 				: self::IMAGE_COVER_BODY,
+			'append_original_link' => ! empty( $input['append_original_link'] ),
 		);
 	}
 

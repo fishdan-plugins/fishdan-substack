@@ -287,6 +287,18 @@ final class Admin {
 							</label>
 						</td>
 					</tr>
+					<tr>
+						<th scope="row"><?php esc_html_e( 'Original post link', 'fishdan-substack' ); ?></th>
+						<td>
+							<label>
+								<input type="checkbox" name="<?php echo esc_attr( Options::OPTION ); ?>[append_original_link]" value="1" <?php checked( $options['append_original_link'] ); ?>>
+								<?php esc_html_e( 'Append "This blog was originally published at" and a link to the WordPress post', 'fishdan-substack' ); ?>
+							</label>
+							<p class="description">
+								<?php esc_html_e( 'When enabled, new Substack drafts end with a line linking back to the original post on this site.', 'fishdan-substack' ); ?>
+							</p>
+						</td>
+					</tr>
 				</table>
 				<?php submit_button( __( 'Save publishing settings', 'fishdan-substack' ) ); ?>
 			</form>

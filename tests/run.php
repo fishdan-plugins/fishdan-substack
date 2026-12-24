@@ -377,6 +377,44 @@ try {
 	same( 'captionedImage', $body['content'][0]['type'], 'featured image is inserted at the top of the body' );
 	same( 'https://substackcdn.com/image/test.png', $body['content'][0]['content'][0]['attrs']['src'], 'body image uses the Substack CDN URL' );
 
+	// Original post link setting.
+	same( false, Options::get()['append_original_link'], 'original post link is off by default' );
+	$last_node = end( $body['content'] );
+	check( false === strpos( wp_json_encode( $last_node ), 'originally published at' ), 'with the setting off, no original post line is appended' );
+
+	$sanitized = Options::sanitize( array( 'mode' => 'draft', 'post_types' => array( 'post' ), 'append_original_link' => '1' ) );
+	same( true, $sanitized['append_original_link'], 'saving the checked original post link stores it as on' );
+	$sanitized = Options::sanitize( array( 'mode' => 'draft', 'post_types' => array( 'post' ) ) );
+	same( false, $sanitized['append_original_link'], 'saving with the original post link unchecked stores it as off' );
+	same( array( 'post' ), $sanitized['post_types'], 'sanitizing keeps the other settings' );
+
+	$options['append_original_link'] = true;
+	update_option( Options::OPTION, $options, false );
+	same( true, Options::get()['append_original_link'], 'original post link can be turned on' );
+
+	$fake->draft_id = 150;
+	$link_id        = make_post( block_content(), 'Original Link Post', 'original-link-post' );
+	$created[]      = $link_id;
+	$publisher->on_transition( 'publish', 'draft', get_post( $link_id ) );
+	$publisher->process( $link_id );
+	same( Publisher::STATE_DRAFT, $publisher->status( $link_id )['state'], 'original post link post creates a Substack draft' );
+
+	$link_payload = $fake->last_payload( 'POST', '/api/v1/drafts' );
+	$link_body    = json_decode( $link_payload['draft_body'], true );
+	$link_last    = end( $link_body['content'] );
+	$permalink    = get_permalink( $link_id );
+	same( 'paragraph', $link_last['type'], 'original post line is a paragraph' );
+	same( 'This blog was originally published at ', $link_last['content'][0]['text'], 'original post line starts with the expected text' );
+	same( $permalink, $link_last['content'][1]['text'], 'original post line shows the WordPress permalink' );
+	same( 'link', $link_last['content'][1]['marks'][0]['type'], 'the permalink in the original post line is a link' );
+	same( $permalink, $link_last['content'][1]['marks'][0]['attrs']['href'], 'the original post link points at the WordPress permalink' );
+	// The first draft starts with the featured image; this post has none.
+	same( array_slice( $body['content'], 1 ), array_slice( $link_body['content'], 0, -1 ), 'the original post line is the only added node' );
+
+	$options['append_original_link'] = false;
+	update_option( Options::OPTION, $options, false );
+	$fake->draft_id = 100;
+
 	$options['mode'] = Options::MODE_PUBLISH_EMAIL;
 	update_option( Options::OPTION, $options, false );
 	$publisher->retry( $post_id );
