@@ -36,6 +36,9 @@ final class Admin {
 		add_action( 'admin_post_dfish_substack_disconnect', array( $this, 'disconnect' ) );
 		add_action( 'admin_post_dfish_substack_retry_post', array( $this, 'retry_post' ) );
 		add_action( 'admin_post_dfish_substack_verify_post', array( $this, 'verify_post' ) );
+		add_action( 'admin_post_dfish_substack_open_dashboard', array( $this, 'open_dashboard' ) );
+
+		add_action( 'admin_notices', array( $this, 'button_notice' ) );
 
 		add_action( 'admin_init', array( $this, 'register_list_columns' ) );
 	}
@@ -518,19 +521,137 @@ final class Admin {
 		return $this->api->drafts_url();
 	}
 
+	/**
+	 * URL the Publish on Substack button links to.
+	 *
+	 * The link goes through WordPress so the saved cookie can be checked
+	 * before the Substack dashboard opens.
+	 */
+	public function button_url( int $post_id ): string {
+		return wp_nonce_url(
+			admin_url( 'admin-post.php?action=dfish_substack_open_dashboard&post_id=' . $post_id ),
+			'dfish_substack_open_dashboard_' . $post_id
+		);
+	}
+
+	/**
+	 * Decides what a Publish on Substack click should do.
+	 *
+	 * @return array{url:string,error:string} Dashboard URL when the cookie works, otherwise the error to show.
+	 */
+	public function dashboard_decision( int $post_id ): array {
+		$url = $this->dashboard_url( $post_id );
+		if ( '' === $url || ! $this->is_dashboard_url( $url ) ) {
+			return array(
+				'url'   => '',
+				'error' => __( 'No Substack dashboard link is available for this post. Check the publication URL in Settings > Substack Publisher.', 'fishdan-substack' ),
+			);
+		}
+
+		$status = $this->api->check_session();
+
+		if ( ApiClient::SESSION_VALID === $status ) {
+			return array(
+				'url'   => $url,
+				'error' => '',
+			);
+		}
+
+		if ( ApiClient::SESSION_INVALID === $status ) {
+			return array(
+				'url'   => '',
+				'error' => __( 'The Substack cookie is no longer useful. Paste a fresh substack.sid cookie in Settings > Substack Publisher.', 'fishdan-substack' ),
+			);
+		}
+
+		return array(
+			'url'   => '',
+			'error' => __( 'Could not check the Substack connection. Try again in a moment.', 'fishdan-substack' ),
+		);
+	}
+
+	/**
+	 * Handles a Publish on Substack click.
+	 *
+	 * Opens the Substack dashboard only when the saved cookie still works.
+	 * Otherwise it returns to the post edit screen with an error.
+	 */
+	public function open_dashboard(): void {
+		$post_id = isset( $_GET['post_id'] ) ? absint( wp_unslash( $_GET['post_id'] ) ) : 0; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Nonce is checked immediately below.
+		if ( $post_id <= 0 || ! current_user_can( 'publish_posts' ) || ! current_user_can( 'edit_post', $post_id ) ) {
+			wp_die( esc_html__( 'You do not have permission to open Substack for this post.', 'fishdan-substack' ) );
+		}
+
+		check_admin_referer( 'dfish_substack_open_dashboard_' . $post_id );
+
+		$decision = $this->dashboard_decision( $post_id );
+
+		if ( '' !== $decision['url'] ) {
+			// phpcs:ignore WordPress.Security.SafeRedirect.wp_redirect_wp_redirect -- External Substack URL, limited to the configured publication host by is_dashboard_url().
+			wp_redirect( $decision['url'] );
+			exit;
+		}
+
+		set_transient(
+			'dfish_substack_button_notice_' . get_current_user_id(),
+			$decision['error'],
+			5 * MINUTE_IN_SECONDS
+		);
+
+		$this->redirect_to_post( $post_id );
+	}
+
+	/**
+	 * Shows the error from a Publish on Substack click once, on the post edit screen.
+	 */
+	public function button_notice(): void {
+		$screen = function_exists( 'get_current_screen' ) ? get_current_screen() : null;
+		if ( ! $screen || 'post' !== $screen->base || ! current_user_can( 'publish_posts' ) ) {
+			return;
+		}
+
+		$key     = 'dfish_substack_button_notice_' . get_current_user_id();
+		$message = get_transient( $key );
+		if ( ! is_string( $message ) || '' === $message ) {
+			return;
+		}
+
+		delete_transient( $key );
+
+		printf(
+			'<div class="notice notice-error"><p><strong>%1$s</strong> %2$s</p></div>',
+			esc_html__( 'Substack Publisher:', 'fishdan-substack' ),
+			esc_html( $message )
+		);
+	}
+
+	/**
+	 * Only HTTPS links on the configured publication host or substack.com may be opened.
+	 */
+	private function is_dashboard_url( string $url ): bool {
+		$parts = wp_parse_url( $url );
+		if ( empty( $parts['scheme'] ) || 'https' !== strtolower( (string) $parts['scheme'] ) || empty( $parts['host'] ) ) {
+			return false;
+		}
+
+		$host             = strtolower( (string) $parts['host'] );
+		$publication_host = strtolower( (string) wp_parse_url( $this->credentials->publication_url(), PHP_URL_HOST ) );
+
+		return 'substack.com' === $host || ( '' !== $publication_host && $host === $publication_host );
+	}
+
 	private function render_publish_button( int $post_id ): void {
 		if ( ! current_user_can( 'publish_posts' ) ) {
 			return;
 		}
 
-		$url = $this->dashboard_url( $post_id );
-		if ( '' === $url ) {
+		if ( '' === $this->dashboard_url( $post_id ) ) {
 			return;
 		}
 
 		printf(
 			'<p><a class="button button-secondary" href="%1$s" target="_blank" rel="noopener noreferrer">%2$s</a></p>',
-			esc_url( $url ),
+			esc_url( $this->button_url( $post_id ) ),
 			esc_html__( 'Publish on Substack', 'fishdan-substack' )
 		);
 	}
